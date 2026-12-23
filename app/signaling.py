@@ -125,6 +125,9 @@ def register_signaling(app, sock):
                     if not room_store.participant(room_id, participant_id):
                         raise SignalError("You are no longer in this room")
 
+                    if message_type == "leave":
+                        break
+
                     with limit_lock:
                         limiter = limiters.setdefault(participant_id, RateLimiter())
                         if not limiter.allow(participant_id):

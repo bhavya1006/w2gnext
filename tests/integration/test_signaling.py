@@ -218,3 +218,62 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
         host.close()
         if guest:
             guest.close()
+
+
+def test_leave_requires_join_and_reuses_room_cleanup(signaling_server):
+    origin = signaling_server
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{origin}/api/rooms",
+            data=b"{}",
+            headers={"Content-Type":"application/json"},
+            method="POST",
+        )
+    ) as response:
+        room = json.loads(response.read())
+
+    endpoint = origin.replace("http://", "ws://") + "/ws"
+    guest = Client.connect(endpoint, headers=websocket_headers(origin))
+    host = None
+    try:
+        guest.send(json.dumps({"type":"leave"}))
+        invalid = receive_json(guest)
+        assert invalid["type"] == "error"
+        assert invalid["message"] == "Join first"
+
+        host = Client.connect(endpoint, headers=websocket_headers(origin))
+        host.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Host",
+            "host_token":room["host_token"],
+        }))
+        host_joined = receive_json(host)
+        assert host_joined["type"] == "joined"
+
+        guest.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Guest",
+        }))
+        guest_joined = receive_json(guest)
+        assert guest_joined["type"] == "joined"
+        assert receive_json(host)["type"] == "participant_joined"
+
+        guest.send(json.dumps({"type":"presenter_claim"}))
+        assert receive_json(guest)["type"] == "presenter_changed"
+        assert receive_json(host)["type"] == "presenter_changed"
+
+        guest.send(json.dumps({"type":"leave"}))
+        left = receive_json(host)
+        assert left == {
+            "type":"participant_left",
+            "participant_id":guest_joined["participant_id"],
+        }
+        presenter = receive_json(host)
+        assert presenter["type"] == "presenter_changed"
+        assert presenter["presenter_id"] is None
+    finally:
+        close_client(guest)
+        if host:
+            close_client(host)
