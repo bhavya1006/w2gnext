@@ -109,7 +109,7 @@ const cameraFeeds = new Map();
 const hiddenCameraFeeds = new Set();
 const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
-const heartbeatTimer = setInterval(() => send({type:"heartbeat", timestamp:Date.now()}), 15000);
+let heartbeatTimer = null;
 const globalListeners = [];
 
 function addGlobalListener(target, type, listener, options) {
@@ -511,6 +511,11 @@ function send(payload) {
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({...payload, seq:++seq}));
   }
+}
+
+function startHeartbeat() {
+  clearInterval(heartbeatTimer);
+  heartbeatTimer = setInterval(() => send({type:"heartbeat", timestamp:Date.now()}), 15000);
 }
 
 function setConnectionStatus(label, state) {
@@ -1162,6 +1167,7 @@ async function leaveRoom(reason="leave") {
     button.textContent = "Leaving...";
   }
   clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
   clearTimeout(controlsTimer);
   clearTimeout(chatCloseTimer);
   clearTimeout(chatNotificationTimer);
@@ -1220,16 +1226,19 @@ async function leaveRoom(reason="leave") {
   globalListeners.length = 0;
   if (reason !== "kicked") send({type:"leave"});
   socket?.close();
-  sessionStorage.removeItem("watch-password");
-  sessionStorage.removeItem(`room-host-${roomId}`);
-  sessionStorage.removeItem(`room-invite-${roomId}`);
-  sessionStorage.setItem(
-    "watch-home-notice",
-    reason === "kicked"
-      ? `The room creator removed you from room ${roomId}.`
-      : `You left room ${roomId}.`,
-  );
-  location.replace("/");
+  if (reason !== "pagehide") {
+    sessionStorage.removeItem("watch-password");
+    sessionStorage.removeItem(`room-host-${roomId}`);
+    sessionStorage.removeItem(`room-invite-${roomId}`);
+    if (reason === "kicked") sessionStorage.removeItem(`reconnect-${roomId}`);
+    sessionStorage.setItem(
+      "watch-home-notice",
+      reason === "kicked"
+        ? `The room creator removed you from room ${roomId}.`
+        : `You left room ${roomId}.`,
+    );
+    location.replace("/");
+  }
 }
 
 document.querySelector("#host-file").addEventListener("change", event=>{
@@ -1434,8 +1443,13 @@ function handlePageShow(event) {
   if (!event.persisted) return;
   leaving = false;
   manuallyClosed = false;
+  for (const button of leaveButtons) {
+    button.disabled = false;
+    button.textContent = "Leave";
+  }
   reconnectAttempts = 0;
   reconnectDelay = 1000;
+  startHeartbeat();
   setupGlobalListeners();
   connect();
 }
@@ -1532,4 +1546,5 @@ function setupGlobalListeners() {
 }
 
 setupGlobalListeners();
+startHeartbeat();
 connect();

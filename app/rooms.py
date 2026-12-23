@@ -140,7 +140,7 @@ class RoomStore:
                 "is_host": is_host or room["host_id"] == participant["id"],
             }, None
 
-    def leave(self, room_id, participant_id, ws=None):
+    def leave(self, room_id, participant_id, ws=None, revoke_reconnect=False):
         with self.lock:
             room = self.rooms.get(room_id)
             if not room:
@@ -150,6 +150,8 @@ class RoomStore:
                 return False
             participant["connected"] = False
             participant["ws"] = None
+            if revoke_reconnect:
+                participant["reconnect_token"] = random_token()
             if room["presenter_id"] == participant_id:
                 room["presenter_id"] = None
                 room["playback"]["state"] = "pause"

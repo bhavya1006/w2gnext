@@ -73,7 +73,7 @@ def websocket_headers(origin, browser_origin=None):
 def close_client(client):
     try:
         client.close()
-    except ConnectionClosed:
+    except (ConnectionClosed, OSError):
         pass
 
 
@@ -277,3 +277,63 @@ def test_leave_requires_join_and_reuses_room_cleanup(signaling_server):
         close_client(guest)
         if host:
             close_client(host)
+
+
+def test_kicked_participant_cannot_reconnect_with_old_token(signaling_server):
+    origin = signaling_server
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{origin}/api/rooms",
+            data=b"{}",
+            headers={"Content-Type":"application/json"},
+            method="POST",
+        )
+    ) as response:
+        room = json.loads(response.read())
+
+    endpoint = origin.replace("http://", "ws://") + "/ws"
+    host = Client.connect(endpoint, headers=websocket_headers(origin))
+    guest = Client.connect(endpoint, headers=websocket_headers(origin))
+    rejoin = None
+    try:
+        host.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Host",
+            "host_token":room["host_token"],
+        }))
+        host_joined = receive_json(host)
+        assert host_joined["type"] == "joined"
+
+        guest.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Guest",
+        }))
+        guest_joined = receive_json(guest)
+        assert guest_joined["type"] == "joined"
+        assert receive_json(host)["type"] == "participant_joined"
+
+        host.send(json.dumps({"type":"kick", "target":guest_joined["participant_id"]}))
+        assert receive_json(guest)["type"] == "kicked"
+        assert receive_json(host) == {
+            "type":"participant_left",
+            "participant_id":guest_joined["participant_id"],
+        }
+
+        rejoin = Client.connect(endpoint, headers=websocket_headers(origin))
+        rejoin.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Guest",
+            "reconnect_token":guest_joined["reconnect_token"],
+        }))
+        rejected = receive_json(rejoin)
+        assert rejected["type"] == "error"
+        assert rejected["code"] == "join_failed"
+        assert rejected["message"] == "Invalid reconnect token"
+    finally:
+        close_client(host)
+        close_client(guest)
+        if rejoin:
+            close_client(rejoin)

@@ -131,6 +131,7 @@ try {
 
   await host.goto(origin);
   await host.locator("#display-name").fill("Host");
+  await host.locator("#room-password").fill("secret");
   await host.locator("#create-room").click();
   await host.locator(".room-shell").waitFor({timeout:10000});
   await host.waitForFunction(()=>document.querySelector("#connection-status").dataset.state === "connected");
@@ -168,6 +169,7 @@ try {
 
   await guest.goto(origin);
   await guest.locator("#display-name").fill("Guest");
+  await guest.locator("#join-room-password").fill("secret");
   await guest.locator("#join-room-code").fill(roomCode.toLowerCase());
   await guest.locator("#join-room").click();
   await guest.locator(".room-shell").waitFor({timeout:10000});
@@ -180,6 +182,20 @@ try {
     throw error;
   }
   await guest.waitForFunction(()=>document.querySelectorAll(".participant").length >= 1, null, {timeout:8000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(
+    ()=>document.querySelectorAll(".participant").length === 2,
+    null,
+    {timeout:8000},
+  )));
+  const hostRoomUrl = host.url();
+  await host.reload({waitUntil:"domcontentloaded", timeout:10000});
+  await host.locator(".room-shell").waitFor({timeout:10000});
+  assert.equal(host.url(), hostRoomUrl, "reloading should rejoin the current room");
+  await host.waitForFunction(
+    ()=>document.querySelector("#connection-status").dataset.state === "connected",
+    null,
+    {timeout:10000},
+  );
   await Promise.all([host,guest].map(page=>page.waitForFunction(
     ()=>document.querySelectorAll(".participant").length === 2,
     null,
@@ -202,6 +218,7 @@ try {
   assert.match(await host.locator("#chat-messages").textContent(), /Guest left/);
 
   await guest.locator("#display-name").fill("Guest");
+  await guest.locator("#join-room-password").fill("secret");
   await guest.locator("#join-room-code").fill(roomCode);
   await guest.locator("#join-room").click();
   await guest.locator(".room-shell").waitFor({timeout:10000});
@@ -561,6 +578,7 @@ try {
   );
   await guest.locator("#display-name").fill("Guest");
   await guest.locator("#join-room-code").fill(roomCode);
+  await guest.locator("#join-room-password").fill("secret");
   await guest.locator("#join-room").click();
   await guest.locator(".room-shell").waitFor({timeout:10000});
   await Promise.all([host,guest].map(page=>page.waitForFunction(

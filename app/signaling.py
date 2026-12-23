@@ -274,7 +274,9 @@ def register_signaling(app, sock):
                             raise SignalError("Invalid kick target")
                         send(recipient["ws"], {"type": "kicked"})
                         was_presenter = room_store.is_presenter(room_id, target)
-                        room_store.leave(room_id, target, recipient["ws"])
+                        room_store.leave(
+                            room_id, target, recipient["ws"], revoke_reconnect=True,
+                        )
                         broadcast(room_id, {"type": "participant_left", "participant_id": target})
                         if was_presenter:
                             broadcast(room_id, {
