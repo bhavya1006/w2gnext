@@ -153,8 +153,9 @@ try {
   assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Unmute microphone");
   await host.locator("#stage").click();
   await host.locator("#movie-controls").waitFor({state:"hidden"});
-  assert.equal(await host.locator("#mic-button").isHidden(), true);
-  assert.equal(await host.locator("#chat-button").isHidden(), true);
+  // Call controls live in the dock now, so they stay reachable while the movie panel hides.
+  assert.equal(await host.locator("#mic-button").isVisible(), true);
+  assert.equal(await host.locator("#chat-button").isVisible(), true);
   await showControls(host);
   await host.locator("#mic-button").click();
   assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Mute microphone");
@@ -388,14 +389,16 @@ try {
   );
   const stageBounds = await host.locator("#stage").boundingBox();
   const displayToolsBounds = await host.locator(".display-tools").boundingBox();
-  const callToolsBounds = await host.locator(".call-tools").boundingBox();
+  const callToolsBounds = await host.locator("#call-dock").boundingBox();
   const seekBounds = await host.locator(".seek-row").boundingBox();
   const playBounds = await host.locator("#play-button").boundingBox();
   const backBounds = await host.locator("#back-button").boundingBox();
   const forwardBounds = await host.locator("#forward-button").boundingBox();
   assert.ok(displayToolsBounds.x < stageBounds.x + stageBounds.width * 0.2);
   assert.ok(displayToolsBounds.y < stageBounds.y + stageBounds.height * 0.15);
-  assert.ok(callToolsBounds.x > stageBounds.x + stageBounds.width * 0.75);
+  // The call dock rides over the bottom of the stage in fullscreen.
+  assert.ok(callToolsBounds.y > stageBounds.y + stageBounds.height * 0.8);
+  assert.equal(await host.locator("#leave-button").isVisible(), true);
   assert.ok(seekBounds.y > stageBounds.y + stageBounds.height * 0.8);
   assert.ok(Math.abs(playBounds.x + playBounds.width / 2 - (stageBounds.x + stageBounds.width / 2)) < 4);
   assert.ok(backBounds.x < stageBounds.x + stageBounds.width * 0.25);

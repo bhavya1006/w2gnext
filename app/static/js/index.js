@@ -1,5 +1,15 @@
+const notice = document.querySelector("#home-notice");
+const noticeText = sessionStorage.getItem("watch-notice");
+if (notice && noticeText) {
+  notice.textContent = noticeText;
+  notice.hidden = false;
+  sessionStorage.removeItem("watch-notice");
+}
+
 async function createRoom() {
   const button = document.querySelector("#create-room");
+  const error = document.querySelector("#create-error");
+  error.hidden = true;
   button.disabled = true;
   try {
     const name = document.querySelector("#display-name").value.trim();
@@ -16,8 +26,9 @@ async function createRoom() {
     sessionStorage.setItem("watch-name", name);
     sessionStorage.setItem("watch-password", document.querySelector("#room-password").value);
     location.href = `/room/${data.room_id}#invite=${encodeURIComponent(data.invite_token)}`;
-  } catch (error) {
-    alert(error.message);
+  } catch (problem) {
+    error.textContent = problem.message;
+    error.hidden = false;
     button.disabled = false;
   }
 }

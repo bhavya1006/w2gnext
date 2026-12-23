@@ -7,6 +7,7 @@
     <h1>Watch together.<br><span>Stay close.</span></h1>
     <p class="lede">Join with a room code and name. Movies stay on the presenter's device; voice, video, and chat travel only with WebRTC.</p>
   </section>
+  <p id="home-notice" class="home-notice" role="status" hidden></p>
   <section class="create-card" aria-labelledby="profile-title">
     <h2 id="profile-title">Your name</h2>
     <label for="display-name">Your name</label>
@@ -28,6 +29,7 @@
       <input id="join-room-password" type="password" maxlength="128" autocomplete="off">
       <button id="join-room" class="primary" type="submit">Join with code</button>
       <p id="join-error" class="form-error" role="alert" hidden></p>
+      <p id="create-error" class="form-error" role="alert" hidden></p>
     </form>
   </section>
 </main>

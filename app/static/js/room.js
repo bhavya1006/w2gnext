@@ -31,6 +31,28 @@ const seekBar = document.querySelector("#seek-bar");
 const timeLabel = document.querySelector("#time-label");
 const qualitySelect = document.querySelector("#quality-select");
 const inviteTokenFromUrl = new URLSearchParams(location.hash.slice(1)).get("invite");
+const leaveButton = document.querySelector("#leave-button");
+const connectionChip = document.querySelector("#connection-chip");
+const participantCount = document.querySelector("#participant-count");
+const chatBadge = document.querySelector("#chat-badge");
+const chatEmpty = document.querySelector("#chat-empty");
+const stageShareMovie = document.querySelector("#stage-share-movie");
+const stageShareScreen = document.querySelector("#stage-share-screen");
+
+const REQUIRED_ELEMENT_IDS = [
+  "movie-source","movie-video","stage","stage-empty","stage-status","stage-detail",
+  "movie-controls","mic-button","camera-button","chat-button","audio-button","chat-panel",
+  "chat-messages","chat-form","chat-input","chat-close","chat-badge","chat-empty",
+  "participant-tiles","participant-count","connection-chip","leave-button","quality-select",
+  "seek-bar","time-label","play-button","back-button","forward-button","fit-button",
+  "fullscreen-button","camera-select","camera-overlays","host-file","host-file-label",
+  "screen-share-button","invite-button","participants-button","compatibility","toast",
+];
+function reportMissingElements() {
+  const missing = REQUIRED_ELEMENT_IDS.filter(id => !document.getElementById(id));
+  if (missing.length) console.error("[room] Missing required elements:", missing.join(", "));
+}
+reportMissingElements();
 if (inviteTokenFromUrl) sessionStorage.setItem(`room-invite-${roomId}`, inviteTokenFromUrl);
 const name = (sessionStorage.getItem("watch-name") || prompt("Your name", "Friend") || "Friend")
   .trim().slice(0, 24) || "Friend";
@@ -58,6 +80,9 @@ let seq = 0;
 let lastAppliedControlSeq = 0;
 let reconnectDelay = 1000;
 let manuallyClosed = false;
+let leaving = false;
+let unreadChat = 0;
+let reconnectAttempt = 0;
 let playbackState = {position:0, duration:0, state:"pause", seq:0};
 let playbackQueue = Promise.resolve();
 let controlsVisible = false;
@@ -76,6 +101,50 @@ function showToast(message) {
   toast.classList.add("show");
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(()=>toast.classList.remove("show"), 4000);
+}
+
+const CONNECTION_LABELS = {
+  connecting:"Connecting",
+  live:"Live",
+  reconnecting:"Reconnecting",
+  ended:"Room ended",
+  leaving:"Leaving",
+};
+
+function setConnectionState(state, detail) {
+  if (!connectionChip) return;
+  connectionChip.dataset.state = state;
+  const label = CONNECTION_LABELS[state] || state;
+  connectionChip.textContent = detail ? `${label} · ${detail}` : label;
+}
+
+function updateParticipantCount() {
+  if (!participantCount) return;
+  const count = participantTiles.querySelectorAll(".participant").length;
+  participantCount.textContent = String(Math.max(count, 1));
+  participantCount.title = `${count} in the room`;
+}
+
+function updateUnreadBadge() {
+  if (!chatBadge) return;
+  chatBadge.textContent = String(unreadChat);
+  chatBadge.hidden = unreadChat === 0;
+  document.querySelector("#chat-button")?.setAttribute(
+    "aria-label",
+    unreadChat ? `Open chat, ${unreadChat} unread` : "Open chat",
+  );
+}
+
+function appendSystemMessage(text) {
+  if (!text) return;
+  const item = document.createElement("div");
+  item.className = "chat-message system";
+  const body = document.createElement("p");
+  body.textContent = text;
+  item.append(body);
+  chatMessages.append(item);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (chatEmpty) chatEmpty.hidden = true;
 }
 
 function setMovieControlsVisible(visible) {
@@ -360,12 +429,16 @@ function openChat() {
   chatPanel.hidden = false;
   chatNotification.hidden = true;
   clearTimeout(chatNotificationTimer);
+  unreadChat = 0;
+  updateUnreadBadge();
+  document.querySelector("#chat-button")?.setAttribute("aria-expanded", "true");
   resetChatInactivityTimer();
 }
 
 function closeChat() {
   chatPanel.hidden = true;
   clearTimeout(chatCloseTimer);
+  document.querySelector("#chat-button")?.setAttribute("aria-expanded", "false");
 }
 
 function resetChatInactivityTimer() {
@@ -431,6 +504,8 @@ function connect() {
   socket = currentSocket;
   currentSocket.addEventListener("open", () => {
     reconnectDelay = 1000;
+    reconnectAttempt = 0;
+    setConnectionState("connecting");
     currentSocket.send(JSON.stringify({
       type:"join",
       room:roomId,
@@ -454,6 +529,8 @@ function connect() {
   });
   currentSocket.addEventListener("close", () => {
     if (manuallyClosed || socket !== currentSocket) return;
+    reconnectAttempt += 1;
+    setConnectionState("reconnecting", `attempt ${reconnectAttempt}`);
     showToast("Connection lost. Reconnecting...");
     setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 15000);
@@ -477,6 +554,8 @@ function addTile(id, label) {
   }
   tile.querySelector(".participant-avatar").textContent = label.slice(0,1).toUpperCase();
   tile.querySelector(".participant-name").textContent = label;
+  tile.classList.toggle("is-you", id === participantId);
+  updateParticipantCount();
   return tile;
 }
 
@@ -504,6 +583,23 @@ function updatePresenterStatus() {
       ? "The presenter is sharing a screen or browser tab."
       : "The presenter controls playback for everyone.";
   }
+  markPresenterTile();
+}
+
+function markPresenterTile() {
+  for (const tile of participantTiles.querySelectorAll(".participant")) {
+    const presenting = Boolean(presenterId) && tile.dataset.participant === presenterId;
+    tile.classList.toggle("is-presenting", presenting);
+    let badge = tile.querySelector(".participant-badge");
+    if (presenting && !badge) {
+      badge = document.createElement("span");
+      badge.className = "participant-badge";
+      badge.textContent = "Live";
+      tile.append(badge);
+    } else if (!presenting && badge) {
+      badge.remove();
+    }
+  }
 }
 
 function showLocalMovie() {
@@ -526,6 +622,7 @@ async function startMicrophone() {
     micStream.getAudioTracks().forEach(track=>track.enabled=true);
     mesh?.addLocalTracks(micStream, "microphone");
     micButton.classList.add("active");
+    micButton.setAttribute("aria-pressed", "true");
     micButton.setAttribute("aria-label", "Mute microphone");
     micButton.title = "Mute microphone";
   } catch (error) {
@@ -540,6 +637,7 @@ async function toggleCamera() {
     if (track) {
       track.enabled = !track.enabled;
       cameraButton.classList.toggle("active", track.enabled);
+      cameraButton.setAttribute("aria-pressed", String(track.enabled));
       cameraButton.setAttribute("aria-label", track.enabled ? "Turn camera off" : "Turn camera on");
       cameraButton.title = track.enabled ? "Turn camera off" : "Turn camera on";
       if (track.enabled) {
@@ -560,6 +658,7 @@ async function toggleCamera() {
     addTile(participantId, name);
     upsertCameraFeed(participantId, name, cameraStream, cameraStream.getVideoTracks()[0]);
     cameraButton.classList.add("active");
+    cameraButton.setAttribute("aria-pressed", "true");
     cameraButton.setAttribute("aria-label", "Turn camera off");
     cameraButton.title = "Turn camera off";
   } catch (error) {
@@ -586,6 +685,10 @@ async function handleJoined(data) {
     updateScreenShareButton();
   }
   sessionStorage.setItem(`reconnect-${roomId}`, data.reconnect_token);
+  setConnectionState("live");
+  unreadChat = 0;
+  updateUnreadBadge();
+  if (chatEmpty) chatEmpty.hidden = (data.chat || []).length > 0;
   hostFileLabel.hidden = false;
   mesh?.closeAll();
   mesh = new WebRtcMesh({iceConfig, participantId, send});
@@ -686,13 +789,28 @@ async function handleMessage(payload) {
       showToast(`${participant.name} joined`);
       break;
     }
-    case "participant_left":
+    case "participant_left": {
+      const leftName = participantNames.get(payload.participant_id) || "Someone";
       document.querySelector(`[data-participant="${CSS.escape(payload.participant_id)}"]`)?.remove();
       removeCameraFeed(payload.participant_id);
       mesh?.close(payload.participant_id);
       removeRemoteAudio(payload.participant_id);
       participantNames.delete(payload.participant_id);
+      updateParticipantCount();
+      appendSystemMessage(`${leftName} left the room`);
+      if (presenterId === payload.participant_id) {
+        presenterId = null;
+        isPresenter = false;
+        presentationMode = null;
+        roomVideo.srcObject = null;
+        stageEmpty.hidden = false;
+        stageStatus.textContent = `${leftName} stopped presenting`;
+        stageDetail.textContent = "Anyone can present a movie from their device.";
+        setMovieControlsVisible(false);
+        updatePresenterStatus();
+      }
       break;
+    }
     case "host_disconnected":
       showToast("The room creator disconnected. The room remains open.");
       break;
@@ -730,9 +848,8 @@ async function handleMessage(payload) {
       renderPlayback(payload);
       break;
     case "kicked":
-      manuallyClosed = true;
-      showToast("The room creator removed you from the room");
-      socket.close();
+      showToast("The host removed you from the room");
+      leaveRoom("kicked");
       break;
     case "error":
       if (payload.code === "origin_denied") {
@@ -743,6 +860,7 @@ async function handleMessage(payload) {
       }
       showToast(payload.message || payload.code);
       if (payload.code === "join_failed") {
+        setConnectionState("ended");
         document.querySelector("#chat-input").disabled = true;
       }
       break;
@@ -750,6 +868,10 @@ async function handleMessage(payload) {
 }
 
 function appendChat(message) {
+  if (message.system) {
+    appendSystemMessage(message.text || "");
+    return;
+  }
   const item = document.createElement("div");
   item.className = "chat-message";
   const sender = document.createElement("strong");
@@ -759,7 +881,10 @@ function appendChat(message) {
   item.append(sender, text);
   chatMessages.append(item);
   chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (chatEmpty) chatEmpty.hidden = true;
   if (chatPanel.hidden) {
+    unreadChat += 1;
+    updateUnreadBadge();
     showChatNotification(message);
   } else {
     resetChatInactivityTimer();
@@ -947,6 +1072,7 @@ micButton.addEventListener("click", async ()=>{
   const enabled = !micStream.getAudioTracks().every(track=>track.enabled);
   micStream.getAudioTracks().forEach(track=>track.enabled=enabled);
   micButton.classList.toggle("active", enabled);
+  micButton.setAttribute("aria-pressed", String(enabled));
   micButton.setAttribute("aria-label", enabled ? "Mute microphone" : "Unmute microphone");
   micButton.title = enabled ? "Mute microphone" : "Unmute microphone";
 });
@@ -973,7 +1099,7 @@ chatNotification.addEventListener("click", openChat);
 chatNotification.addEventListener("pointermove", resetChatNotificationTimer);
 controls.addEventListener("pointermove", ()=>setMovieControlsVisible(true));
 stage.addEventListener("click", event=>{
-  if (event.target.closest(".movie-controls, .chat-panel, .camera-overlays, .chat-notification")) {
+  if (event.target.closest(".movie-controls, .chat-panel, .camera-overlays, .chat-notification, .call-dock")) {
     return;
   }
   setMovieControlsVisible(!controlsVisible);
@@ -1000,8 +1126,9 @@ document.querySelector("#invite-button").addEventListener("click", async ()=>{
     showToast("Copy this room link: " + location.href);
   }
 });
-document.querySelector("#participants-button").addEventListener("click", ()=>{
-  shell.classList.toggle("hide-participants");
+document.querySelector("#participants-button").addEventListener("click", (event)=>{
+  const hidden = shell.classList.toggle("hide-participants");
+  event.currentTarget.setAttribute("aria-pressed", String(!hidden));
 });
 document.querySelector("#fit-button").addEventListener("click", ()=>{
   document.querySelector("#stage").classList.toggle("fit-cover");
@@ -1016,6 +1143,16 @@ document.querySelector("#fullscreen-button").addEventListener("click", async ()=
 });
 document.addEventListener("fullscreenchange", ()=>{
   const fullscreen = document.fullscreenElement === stage;
+  const dock = document.querySelector("#call-dock");
+  if (dock) {
+    if (fullscreen) {
+      stage.append(dock);
+      dock.classList.add("is-fullscreen");
+    } else {
+      shell.append(dock);
+      dock.classList.remove("is-fullscreen");
+    }
+  }
   document.querySelector("#fullscreen-button").setAttribute(
     "aria-label",
     fullscreen ? "Exit fullscreen" : "Enter fullscreen",
@@ -1087,21 +1224,101 @@ window.addEventListener("webrtc-error", event=>{
   showToast(`Call or movie connection failed: ${event.detail.error.message}`);
 });
 
-document.addEventListener("visibilitychange", ()=>{
-  if (!document.hidden) send({type:"heartbeat", timestamp:Date.now()});
-});
-window.addEventListener("pagehide", ()=>{
+function stopStream(stream) {
+  stream?.getTracks().forEach(track=>track.stop());
+}
+
+function teardown() {
   manuallyClosed = true;
   clearInterval(heartbeatTimer);
   clearTimeout(controlsTimer);
   clearTimeout(chatCloseTimer);
   clearTimeout(chatNotificationTimer);
+  clearTimeout(showToast.timer);
   mesh?.closeAll();
-  micStream?.getTracks().forEach(track=>track.stop());
-  cameraStream?.getTracks().forEach(track=>track.stop());
-  screenStream?.getTracks().forEach(track=>track.stop());
+  mesh = null;
+  stopStream(micStream);
+  stopStream(cameraStream);
+  stopStream(screenStream);
+  micStream = null;
+  cameraStream = null;
+  screenStream = null;
+  movieStream = null;
   movie.cleanup();
-  socket?.close();
+  for (const element of [roomVideo, movieSource, remoteAudio, remoteMovieAudio]) {
+    if (element) element.srcObject = null;
+  }
+  for (const track of [...remoteAudioStream.getTracks()]) remoteAudioStream.removeTrack(track);
+  for (const track of [...remoteMovieAudioStream.getTracks()]) remoteMovieAudioStream.removeTrack(track);
+  cameraOverlays.replaceChildren();
+  cameraFeeds.clear();
+  hiddenCameraFeeds.clear();
+  participantNames.clear();
+  remoteAudioRouting.clear();
+  remoteAudioByPeer.clear();
+  try {
+    socket?.close();
+  } catch (error) {
+    console.error("Socket close failed", error);
+  }
+  socket = null;
+}
+
+function sendLeaveMessage() {
+  if (socket?.readyState !== WebSocket.OPEN) return;
+  try {
+    socket.send(JSON.stringify({type:"leave", seq:++seq}));
+  } catch (error) {
+    console.error("Could not send the leave message", error);
+  }
+}
+
+async function leaveRoom(reason = "left") {
+  if (leaving) return;
+  leaving = true;
+  setConnectionState("leaving");
+  if (leaveButton) {
+    leaveButton.disabled = true;
+    const label = leaveButton.querySelector("span");
+    if (label) label.textContent = "Leaving...";
+  }
+  try {
+    if (isPresenter && (movieStream || screenStream)) {
+      await mesh?.removeLocalTracks("movie");
+      await mesh?.removeLocalTracks("screen");
+    }
+    sendLeaveMessage();
+  } catch (error) {
+    console.error("Leave cleanup failed", error);
+  }
+  teardown();
+  sessionStorage.removeItem("watch-password");
+  sessionStorage.removeItem(`room-host-${roomId}`);
+  sessionStorage.removeItem(`room-invite-${roomId}`);
+  sessionStorage.removeItem(`reconnect-${roomId}`);
+  sessionStorage.setItem(
+    "watch-notice",
+    reason === "kicked" ? `The host removed you from room ${roomId}` : `You left room ${roomId}`,
+  );
+  location.replace("/");
+}
+
+document.addEventListener("visibilitychange", ()=>{
+  if (document.hidden || leaving) return;
+  send({type:"heartbeat", timestamp:Date.now()});
+  if (!socket || socket.readyState > WebSocket.OPEN) connect();
 });
+window.addEventListener("pagehide", ()=>{
+  if (leaving) return;
+  leaving = true;
+  sendLeaveMessage();
+  teardown();
+});
+window.addEventListener("pageshow", (event)=>{
+  if (event.persisted && !leaving) location.reload();
+});
+leaveButton?.addEventListener("click", ()=>leaveRoom("left"));
+stageShareMovie?.addEventListener("click", ()=>document.querySelector("#host-file").click());
+stageShareScreen?.addEventListener("click", ()=>startScreenShare());
 
 connect();

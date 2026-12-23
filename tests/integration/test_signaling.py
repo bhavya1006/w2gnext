@@ -218,3 +218,58 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
         host.close()
         if guest:
             guest.close()
+
+
+def test_leave_message_removes_participant_and_keeps_room_open(signaling_server):
+    origin = signaling_server
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{origin}/api/rooms",
+            data=json.dumps({"password":"party"}).encode(),
+            headers={"Content-Type":"application/json"},
+            method="POST",
+        )
+    ) as response:
+        room = json.loads(response.read())
+
+    host = Client.connect(
+        origin.replace("http://", "ws://") + "/ws",
+        headers=websocket_headers(origin),
+    )
+    guest = None
+    try:
+        host.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Host",
+            "password":"party",
+            "invite_token":room["invite_token"],
+            "host_token":room["host_token"],
+        }))
+        assert receive_json(host)["type"] == "joined"
+
+        guest = Client.connect(
+            origin.replace("http://", "ws://") + "/ws",
+            headers=websocket_headers(origin),
+        )
+        guest.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Guest",
+            "password":"party",
+        }))
+        guest_joined = receive_json(guest)
+        assert guest_joined["type"] == "joined"
+        assert receive_json(host)["type"] == "participant_joined"
+
+        guest.send(json.dumps({"type":"leave"}))
+        left = receive_json(host)
+        assert left["type"] == "participant_left"
+        assert left["participant_id"] == guest_joined["participant_id"]
+
+        host.send(json.dumps({"type":"chat", "text":"Still here"}))
+        assert receive_json(host)["message"]["text"] == "Still here"
+    finally:
+        if guest is not None:
+            close_client(guest)
+        close_client(host)

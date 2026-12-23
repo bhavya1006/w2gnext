@@ -262,6 +262,13 @@ def register_signaling(app, sock):
                         payload_out["from"] = participant_id
                         send(recipient["ws"], payload_out)
 
+                    elif message_type == "leave":
+                        # Leaving ends this socket's participation. Break out of the
+                        # receive loop so the finally block below does the one teardown:
+                        # room_store.leave, participant_left, presenter_changed and
+                        # host_disconnected, exactly as it does for a dropped socket.
+                        break
+
                     elif message_type == "kick":
                         if not room_store.is_host(room_id, participant_id):
                             raise SignalError("Only the host may kick participants")

@@ -14,6 +14,8 @@ flask --app wsgi run --debug
 
 Open `http://localhost:5000`, create a room, then share its code or invitation URL. Participants enter the code and their name to join. Playback commands from any participant are routed to the presenter and synced to the room. Use **Share a movie** for a local file or **Share screen** to present a screen, window, or browser tab. System/tab audio is included only when the browser's sharing picker offers it and audio sharing is selected. Screen sharing uses full-resolution, detail-oriented WebRTC encoding; connection limits can still affect delivered quality. For camera/microphone and screen sharing, use HTTPS or localhost.
 
+Use **Leave** in the room to exit cleanly: it stops your camera, microphone, screen share and movie capture, closes your peer connections and returns you to the home screen. The room stays open for everyone else, and if you were presenting, the room returns to the waiting state.
+
 Mobile screen sharing depends on browser and OS support, not a room setting. Safari on iOS requires a version that implements `getDisplayMedia`; start sharing from Safari and approve **Start Broadcast** in the iOS picker. Android browsers generally do not expose browser screen capture; use a native Android app with MediaProjection support or share from a supported desktop browser. See [MDN's browser compatibility table](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia#browser_compatibility).
 
 ## Production
