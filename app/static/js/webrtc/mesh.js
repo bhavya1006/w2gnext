@@ -285,6 +285,7 @@ export class WebRtcMesh {
   closeAll() {
     for (const peer of this.peers.values()) peer.close();
     this.peers.clear();
+    this.localTracks.clear();
     this.movieQualityByPeer.clear();
     this.remoteRoles.clear();
     this.remoteTracks.clear();

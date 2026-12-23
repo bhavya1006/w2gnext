@@ -50,3 +50,4 @@ The browser test launches one Gunicorn worker and two Chromium clients with fake
 ## Honest limitations
 
 Native `<video>` codec support and `captureStream()` support vary by browser. The current implementation supports files the browser can decode and capture; local remuxing/transcoding is not implemented. MP4/H.264/AAC is the recommended input. Unsupported files fail with an actionable message instead of being uploaded or silently converted. iOS Safari may not expose `captureStream()`; it has not been verified on a physical iPhone. TURN is needed for restrictive NATs and is a bandwidth-costing external service. No codec, network, or synchronization guarantee is made.
+If the room creator leaves, the room remains open without a host; host ownership is not transferred. The room remains subject to the normal 240-minute inactivity TTL.

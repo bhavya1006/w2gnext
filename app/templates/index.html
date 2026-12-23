@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <main class="home-shell">
+  <p id="home-notice" class="form-error home-notice" role="status" aria-live="polite" hidden></p>
   <section class="brand-card">
     <div class="brand-mark" aria-hidden="true">▶</div>
     <p class="eyebrow">PRIVATE WATCH PARTY</p>
@@ -18,6 +19,7 @@
       <label for="room-password">Room password <span>(optional)</span></label>
       <input id="room-password" type="password" maxlength="128" autocomplete="off">
       <button id="create-room" class="primary" type="button">Create a room</button>
+      <p id="create-error" class="form-error" role="alert" hidden></p>
     </section>
     <form id="join-room-form" class="create-card" aria-labelledby="join-title">
       <h2 id="join-title">Join a room</h2>

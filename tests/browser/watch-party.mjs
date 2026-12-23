@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
+import {mkdir} from "node:fs/promises";
 import {createServer} from "node:net";
+import {resolve} from "node:path";
 import {chromium} from "playwright";
+
+const screenshotDir = resolve("test-results/watch-together");
+await mkdir(screenshotDir, {recursive:true});
 
 const port = await new Promise((resolve, reject)=>{
   const server = createServer();
@@ -17,6 +22,12 @@ async function showControls(page) {
     await page.locator("#stage").click();
   }
   await page.locator("#movie-controls").waitFor({state:"visible"});
+}
+async function captureScreenshot(page, filename, selector) {
+  await page.evaluate(()=>document.querySelector("#toast")?.classList.remove("show"));
+  const path = resolve(screenshotDir, filename);
+  if (selector) await page.locator(selector).screenshot({path});
+  else await page.screenshot({path});
 }
 const app = spawn(
   ".venv/bin/python",
@@ -48,6 +59,7 @@ try {
     ],
   });
   const errors = [];
+  const consoleErrors = [];
   const contextOptions = {
     permissions:["camera","microphone","clipboard-read","clipboard-write"],
     viewport:{width:390,height:844},
@@ -94,6 +106,7 @@ try {
       draw();
       return stream;
     };
+    window.__testGetDisplayMedia = navigator.mediaDevices.getDisplayMedia;
   });
   const host = await hostContext.newPage();
   const guest = await guestContext.newPage();
@@ -103,7 +116,10 @@ try {
       console.error("Browser page error:", error.message);
     });
     page.on("console", message=>{
-      if (message.type() === "error") console.error("Browser console:", message.text());
+      if (message.type() === "error") {
+        consoleErrors.push(message.text());
+        console.error("Browser console:", message.text());
+      }
     });
     page.on("requestfailed", request=>{
       console.error("Browser request failed:", request.url(), request.failure()?.errorText);
@@ -117,8 +133,39 @@ try {
   await host.locator("#display-name").fill("Host");
   await host.locator("#create-room").click();
   await host.locator(".room-shell").waitFor({timeout:10000});
+  await host.waitForFunction(()=>document.querySelector("#connection-status").dataset.state === "connected");
   const roomUrl = host.url();
   const roomCode = new URL(roomUrl).pathname.split("/").at(-1);
+  await showControls(host);
+  await captureScreenshot(host, "empty-stage-390.png");
+  await host.setViewportSize({width:1280,height:900});
+  await captureScreenshot(host, "empty-stage-1280.png");
+  await captureScreenshot(host, "leave-controls-1280.png", "#movie-controls");
+  for (const width of [320,390,768,1280]) {
+    await host.setViewportSize({width,height:844});
+    const dimensions = await host.evaluate(()=>({
+      viewport:document.documentElement.clientWidth,
+      content:document.documentElement.scrollWidth,
+    }));
+    assert.ok(
+      dimensions.content <= dimensions.viewport,
+      `room should not scroll horizontally at ${width}px: ${JSON.stringify(dimensions)}`,
+    );
+  }
+  await host.setViewportSize({width:844,height:390});
+  const landscapeDimensions = await host.evaluate(()=>({
+    viewport:document.documentElement.clientWidth,
+    content:document.documentElement.scrollWidth,
+  }));
+  assert.ok(landscapeDimensions.content <= landscapeDimensions.viewport, "landscape room should not scroll horizontally");
+  await host.emulateMedia({reducedMotion:"reduce"});
+  const reducedMotionDuration = await host.locator("#leave-button").evaluate(
+    element=>getComputedStyle(element).transitionDuration,
+  );
+  assert.equal(reducedMotionDuration, "1e-05s");
+  await host.emulateMedia({reducedMotion:"no-preference"});
+  await host.setViewportSize({width:390,height:844});
+
   await guest.goto(origin);
   await guest.locator("#display-name").fill("Guest");
   await guest.locator("#join-room-code").fill(roomCode.toLowerCase());
@@ -133,6 +180,36 @@ try {
     throw error;
   }
   await guest.waitForFunction(()=>document.querySelectorAll(".participant").length >= 1, null, {timeout:8000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(
+    ()=>document.querySelectorAll(".participant").length === 2,
+    null,
+    {timeout:8000},
+  )));
+  await host.locator("#header-chat-button").click();
+  assert.equal(await host.locator("#chat-empty").isVisible(), true);
+  await captureScreenshot(host, "chat-open-390.png");
+  await host.setViewportSize({width:1280,height:900});
+  await captureScreenshot(host, "chat-open-1280.png");
+  await host.setViewportSize({width:390,height:844});
+  await host.locator("#chat-close").click();
+
+  await guest.locator("#leave-button").click();
+  await guest.waitForURL(`${origin}/`, {timeout:10000});
+  await guest.locator("#home-notice").waitFor({state:"visible"});
+  assert.match(await guest.locator("#home-notice").textContent(), /You left room/);
+  await host.waitForFunction(()=>document.querySelectorAll(".participant").length === 1, null, {timeout:8000});
+  assert.equal(await host.locator("#stage-empty").isVisible(), true);
+  assert.match(await host.locator("#chat-messages").textContent(), /Guest left/);
+
+  await guest.locator("#display-name").fill("Guest");
+  await guest.locator("#join-room-code").fill(roomCode);
+  await guest.locator("#join-room").click();
+  await guest.locator(".room-shell").waitFor({timeout:10000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(
+    ()=>document.querySelectorAll(".participant").length === 2,
+    null,
+    {timeout:8000},
+  )));
   await host.waitForFunction(
     ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length > 0,
     null,
@@ -219,7 +296,10 @@ try {
   await host.mouse.move(resizeHandle.x + 36, resizeHandle.y + 36);
   await host.mouse.up();
   const afterResize = await remoteCameraOverlay.boundingBox();
-  assert.ok(afterResize.width > beforeResize.width || afterResize.height > beforeResize.height);
+  assert.ok(
+    afterResize.width > beforeResize.width || afterResize.height > beforeResize.height,
+    `camera overlay should resize: ${JSON.stringify({beforeResize, afterResize})}`,
+  );
   await host.locator("#camera-select").selectOption({label:"Host"});
   assert.equal(await remoteCameraOverlay.isHidden(), true);
   assert.equal(await host.locator("#camera-overlays .camera-overlay:visible").count(), 1);
@@ -230,6 +310,14 @@ try {
   await showControls(guest);
   await showControls(host);
   await guest.locator("#chat-button").click();
+  await host.locator("#chat-button").click();
+  await host.keyboard.press("Escape");
+  await host.locator("#chat-panel").waitFor({state:"hidden"});
+  assert.equal(await host.evaluate(()=>document.activeElement.id), "chat-button");
+  await host.locator("#header-chat-button").click();
+  await host.locator("#chat-panel").waitFor({state:"visible"});
+  await host.keyboard.press("Escape");
+  await host.locator("#chat-panel").waitFor({state:"hidden"});
   await host.locator("#chat-button").click();
   await guest.locator("#chat-input").fill("browser test chat");
   await guest.locator("#chat-form button[type=submit]").click();
@@ -300,6 +388,16 @@ try {
     null,
     {timeout:20000},
   );
+  await showControls(host);
+  await host.evaluate(()=>document.querySelector("#compatibility").hidden = true);
+  await showControls(host);
+  await captureScreenshot(host, "active-presentation-390.png");
+  await captureScreenshot(host, "leave-controls-390.png", "#movie-controls");
+  await host.setViewportSize({width:1280,height:900});
+  await captureScreenshot(host, "active-presentation-1280.png");
+  await showControls(host);
+  await captureScreenshot(host, "leave-controls-1280.png", "#movie-controls");
+  await host.setViewportSize({width:390,height:844});
   await guest.waitForFunction(
     ()=>!document.querySelector("#movie-audio").srcObject?.getAudioTracks()[0]?.muted,
     null,
@@ -452,6 +550,30 @@ try {
     `new presenter movie audio should contain a signal, got RMS ${handoffMovieAudioRms}`,
   );
 
+  await guest.locator("#leave-button").click();
+  await guest.waitForURL(`${origin}/`, {timeout:10000});
+  await host.waitForFunction(
+    ()=>document.querySelector("#stage-empty").hidden === false &&
+      document.querySelector("#movie-video").srcObject === null &&
+      document.querySelector("#stage-status").textContent.includes("Guest stopped presenting"),
+    null,
+    {timeout:10000},
+  );
+  await guest.locator("#display-name").fill("Guest");
+  await guest.locator("#join-room-code").fill(roomCode);
+  await guest.locator("#join-room").click();
+  await guest.locator(".room-shell").waitFor({timeout:10000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(
+    ()=>document.querySelectorAll(".participant").length === 2,
+    null,
+    {timeout:8000},
+  )));
+  await host.waitForFunction(
+    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length > 0,
+    null,
+    {timeout:20000},
+  );
+
   await host.locator("#screen-share-button").click();
   await host.waitForFunction(
     ()=>window.__screenShareConstraints?.audio === true &&
@@ -522,9 +644,34 @@ try {
     {timeout:5000},
   );
 
+  await host.evaluate(()=>{
+    Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
+      configurable:true,
+      value:window.__testGetDisplayMedia,
+    });
+  });
+  await host.locator("#screen-share-button").click();
+  await guest.waitForFunction(
+    ()=>document.querySelector("#movie-video").srcObject?.getVideoTracks().length === 1,
+    null,
+    {timeout:20000},
+  );
+  await host.locator("#leave-button").click();
+  await host.waitForURL(`${origin}/`, {timeout:10000});
+  assert.match(await host.locator("#home-notice").textContent(), /You left room/);
+  await guest.waitForFunction(
+    ()=>document.querySelectorAll(".participant").length === 1 &&
+      document.querySelector("#stage-empty").hidden === false &&
+      document.querySelector("#movie-video").srcObject === null,
+    null,
+    {timeout:10000},
+  );
+  assert.match(await guest.locator("#chat-messages").textContent(), /Host left/);
+
   const webrtcErrors = await Promise.all([host,guest].map(page=>page.evaluate(()=>window.__webrtcErrors)));
   assert.deepEqual(webrtcErrors.flat(), [], "WebRTC negotiation and quality updates should succeed");
   assert.deepEqual(errors, [], "browser pages should not throw JavaScript errors");
+  assert.deepEqual(consoleErrors, [], "browser pages should not report console errors or missing DOM IDs");
   console.log(
     `Browser E2E passed: mic/camera/chat/movie/screen A/V, synced controls, quality, fullscreen and presenter handoff; audio RMS ${movieAudioRms.toFixed(3)} / ${handoffMovieAudioRms.toFixed(3)} / ${screenAudioRms.toFixed(3)}.`,
   );

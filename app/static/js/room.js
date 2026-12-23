@@ -1,6 +1,29 @@
 import { MovieManager } from "./movie/movie.js";
 import { WebRtcMesh } from "./webrtc/mesh.js";
 
+const requiredRoomIds = [
+  "stage", "movie-video", "movie-source", "remote-audio", "movie-audio",
+  "participant-tiles", "stage-empty", "stage-status", "stage-detail",
+  "host-file-label", "host-file", "screen-share-button", "movie-controls",
+  "camera-overlays", "camera-select", "chat-notification", "mic-button",
+  "camera-button", "chat-panel", "chat-messages", "chat-empty", "chat-form",
+  "chat-input", "chat-close", "chat-drag-handle", "toast", "seek-bar",
+  "time-label", "quality-select", "room-title", "participants-button",
+  "invite-button", "audio-button", "chat-button", "fit-button",
+  "header-chat-button",
+  "fullscreen-button", "play-button", "back-button", "forward-button",
+  "compatibility", "compatibility-title", "compatibility-detail",
+  "connection-status", "participant-count", "sidebar-participant-count",
+  "leave-button", "control-leave-button", "rejoin-button", "connection-home",
+  "presenter-label",
+  "stage-loader",
+  "sidebar-invite-button",
+];
+const missingRoomIds = requiredRoomIds.filter(id=>!document.getElementById(id));
+if (missingRoomIds.length) {
+  console.error(`Watch Together room template is missing required IDs: ${missingRoomIds.join(", ")}`);
+}
+
 const shell = document.querySelector(".room-shell");
 const roomId = shell.dataset.room;
 const iceConfig = JSON.parse(shell.dataset.ice);
@@ -30,6 +53,18 @@ const toast = document.querySelector("#toast");
 const seekBar = document.querySelector("#seek-bar");
 const timeLabel = document.querySelector("#time-label");
 const qualitySelect = document.querySelector("#quality-select");
+const connectionStatus = document.querySelector("#connection-status");
+const participantCount = document.querySelector("#participant-count");
+const sidebarParticipantCount = document.querySelector("#sidebar-participant-count");
+const chatEmpty = document.querySelector("#chat-empty");
+const leaveButtons = [
+  document.querySelector("#leave-button"),
+  document.querySelector("#control-leave-button"),
+];
+const rejoinButton = document.querySelector("#rejoin-button");
+const connectionHome = document.querySelector("#connection-home");
+const presenterLabel = document.querySelector("#presenter-label");
+const stageLoader = document.querySelector("#stage-loader");
 const inviteTokenFromUrl = new URLSearchParams(location.hash.slice(1)).get("invite");
 if (inviteTokenFromUrl) sessionStorage.setItem(`room-invite-${roomId}`, inviteTokenFromUrl);
 const name = (sessionStorage.getItem("watch-name") || prompt("Your name", "Friend") || "Friend")
@@ -58,6 +93,11 @@ let seq = 0;
 let lastAppliedControlSeq = 0;
 let reconnectDelay = 1000;
 let manuallyClosed = false;
+let leaving = false;
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+let pendingPresenterDeparture = "";
+let chatOpener = null;
 let playbackState = {position:0, duration:0, state:"pause", seq:0};
 let playbackQueue = Promise.resolve();
 let controlsVisible = false;
@@ -70,6 +110,12 @@ const hiddenCameraFeeds = new Set();
 const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
 const heartbeatTimer = setInterval(() => send({type:"heartbeat", timestamp:Date.now()}), 15000);
+const globalListeners = [];
+
+function addGlobalListener(target, type, listener, options) {
+  target.addEventListener(type, listener, options);
+  globalListeners.push({target, type, listener, options});
+}
 
 function showToast(message) {
   toast.textContent = message;
@@ -103,7 +149,7 @@ function updateCameraPicker() {
     nameCounts.set(feed.name, (nameCounts.get(feed.name) || 0) + 1);
   }
   cameraSelect.replaceChildren(
-    new Option("All camera feeds", "all"),
+    new Option("All", "all"),
     new Option("No camera overlay", ""),
   );
   for (const [id, feed] of available) {
@@ -225,6 +271,7 @@ function upsertCameraFeed(id, label, stream, track) {
   feed.video.srcObject = stream;
   feed.video.play().catch(()=>{});
   updateCameraPicker();
+  updateParticipantTiles();
 }
 
 function removeCameraFeed(id) {
@@ -236,6 +283,7 @@ function removeCameraFeed(id) {
   feed.overlay.remove();
   cameraFeeds.delete(id);
   updateCameraPicker();
+  updateParticipantTiles();
 }
 
 function updateScreenShareButton() {
@@ -243,6 +291,7 @@ function updateScreenShareButton() {
   screenShareButton.querySelector("span").textContent = sharing ? "Stop screen share" : "Share screen";
   screenShareButton.setAttribute("aria-label", sharing ? "Stop screen sharing" : "Share screen");
   screenShareButton.title = sharing ? "Stop screen sharing" : "Share screen";
+  screenShareButton.setAttribute("aria-pressed", String(sharing));
   screenShareButton.classList.toggle("sharing", sharing);
 }
 
@@ -357,15 +406,42 @@ async function handlePresentationEnded(payload) {
 }
 
 function openChat() {
+  if (chatPanel.hidden) chatOpener = document.activeElement;
   chatPanel.hidden = false;
   chatNotification.hidden = true;
+  document.querySelector("#chat-button").setAttribute("aria-pressed", "true");
+  document.querySelector("#header-chat-button").setAttribute("aria-pressed", "true");
   clearTimeout(chatNotificationTimer);
   resetChatInactivityTimer();
+  (document.querySelector("#chat-input").disabled
+    ? document.querySelector("#chat-close")
+    : document.querySelector("#chat-input")).focus();
 }
 
 function closeChat() {
   chatPanel.hidden = true;
+  document.querySelector("#chat-button").setAttribute("aria-pressed", "false");
+  document.querySelector("#header-chat-button").setAttribute("aria-pressed", "false");
   clearTimeout(chatCloseTimer);
+  if (!leaving && chatOpener instanceof HTMLElement) chatOpener.focus();
+  chatOpener = null;
+}
+
+function trapChatFocus(event) {
+  if (event.key !== "Tab" || chatPanel.hidden) return;
+  const focusable = [...chatPanel.querySelectorAll(
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+  )].filter(element=>!element.hidden);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 function resetChatInactivityTimer() {
@@ -402,6 +478,17 @@ function removeRemoteTrack(trackId) {
   if (!tracks?.size) remoteAudioByPeer.delete(routing.peerId);
 }
 
+function appendSystemMessage(text) {
+  const item = document.createElement("p");
+  item.className = "chat-system-message";
+  item.textContent = text;
+  chatEmpty.hidden = true;
+  chatMessages.append(item);
+  while (chatMessages.querySelectorAll(".chat-message, .chat-system-message").length > 200) {
+    chatMessages.querySelector(".chat-message, .chat-system-message")?.remove();
+  }
+}
+
 function routeRemoteAudio(peerId, track, role) {
   const isPresentationAudio = role === "movie" || role === "screen";
   const stream = isPresentationAudio ? remoteMovieAudioStream : remoteAudioStream;
@@ -417,6 +504,7 @@ function routeRemoteAudio(peerId, track, role) {
   remoteAudioByPeer.set(peerId, tracks);
   if (!previous) track.addEventListener("ended", ()=>removeRemoteTrack(track.id), {once:true});
   player.play().catch(()=>{});
+  updateParticipantTiles();
 }
 
 function send(payload) {
@@ -425,12 +513,48 @@ function send(payload) {
   }
 }
 
+function setConnectionStatus(label, state) {
+  connectionStatus.textContent = label;
+  connectionStatus.dataset.state = state;
+}
+
+function showRoomEnded(message) {
+  manuallyClosed = true;
+  clearTimeout(reconnectTimer);
+  setConnectionStatus("Room ended", "ended");
+  connectionHome.hidden = false;
+  document.querySelector("#chat-input").disabled = true;
+  showToast(message);
+}
+
+function scheduleReconnect(delay=reconnectDelay) {
+  if (leaving || manuallyClosed || reconnectTimer) return;
+  if (reconnectAttempts >= 8) {
+    setConnectionStatus("Disconnected", "disconnected");
+    rejoinButton.hidden = false;
+    connectionHome.hidden = false;
+    return;
+  }
+  setConnectionStatus(`Reconnecting (${reconnectAttempts + 1})`, "reconnecting");
+  reconnectTimer = setTimeout(()=>{
+    reconnectTimer = null;
+    connect();
+  }, delay);
+}
+
 function connect() {
+  if (leaving || manuallyClosed ||
+      socket?.readyState === WebSocket.CONNECTING ||
+      socket?.readyState === WebSocket.OPEN) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  setConnectionStatus(reconnectAttempts ? `Reconnecting (${reconnectAttempts})` : "Connecting", "connecting");
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const currentSocket = new WebSocket(`${protocol}//${location.host}/ws`);
   socket = currentSocket;
   currentSocket.addEventListener("open", () => {
     reconnectDelay = 1000;
+    setConnectionStatus("Connecting", "connecting");
     currentSocket.send(JSON.stringify({
       type:"join",
       room:roomId,
@@ -454,8 +578,9 @@ function connect() {
   });
   currentSocket.addEventListener("close", () => {
     if (manuallyClosed || socket !== currentSocket) return;
-    showToast("Connection lost. Reconnecting...");
-    setTimeout(connect, reconnectDelay);
+    document.querySelector("#chat-input").disabled = true;
+    reconnectAttempts += 1;
+    scheduleReconnect();
     reconnectDelay = Math.min(reconnectDelay * 2, 15000);
   });
   currentSocket.addEventListener("error", () => showToast("Signaling connection error"));
@@ -472,21 +597,95 @@ function addTile(id, label) {
     avatar.setAttribute("aria-hidden", "true");
     const participantLabel = document.createElement("span");
     participantLabel.className = "participant-name";
-    tile.append(avatar, participantLabel);
+    const badges = document.createElement("span");
+    badges.className = "participant-badges";
+    const kickButton = document.createElement("button");
+    kickButton.className = "participant-kick";
+    kickButton.type = "button";
+    kickButton.textContent = "Remove";
+    kickButton.setAttribute("aria-label", `Remove ${label} from the room`);
+    kickButton.title = `Remove ${label} from the room`;
+    kickButton.addEventListener("click", ()=>{
+      if (isHost && id !== participantId && window.confirm(`Remove ${label} from the room?`)) {
+        send({type:"kick", target:id});
+      }
+    });
+    tile.append(avatar, participantLabel, badges, kickButton);
     participantTiles.append(tile);
   }
   tile.querySelector(".participant-avatar").textContent = label.slice(0,1).toUpperCase();
-  tile.querySelector(".participant-name").textContent = label;
+  const participantLabel = tile.querySelector(".participant-name");
+  participantLabel.textContent = label;
+  participantLabel.title = label;
+  participantLabel.setAttribute("aria-label", label);
+  const kickButton = tile.querySelector(".participant-kick");
+  kickButton.hidden = !isHost || id === participantId;
+  kickButton.setAttribute("aria-label", `Remove ${label} from the room`);
+  kickButton.title = `Remove ${label} from the room`;
+  updateParticipantTiles();
   return tile;
+}
+
+function updateParticipantTiles() {
+  const count = participantTiles.querySelectorAll(".participant").length;
+  participantCount.textContent = String(count);
+  sidebarParticipantCount.textContent = String(count);
+  for (const tile of participantTiles.querySelectorAll(".participant")) {
+    const id = tile.dataset.participant;
+    const label = participantNames.get(id) || "Participant";
+    const badges = tile.querySelector(".participant-badges");
+    badges.replaceChildren();
+    const states = [];
+    if (id === participantId) states.push("You");
+    if (id === hostId) states.push("Host");
+    if (id === presenterId) states.push("Presenting");
+    if (id === participantId) {
+      if (!micStream || micStream.getAudioTracks().every(track=>!track.enabled)) {
+        states.push("Mic muted");
+      }
+      if (!cameraStream || cameraStream.getVideoTracks().every(track=>!track.enabled)) {
+        states.push("Camera off");
+      }
+    } else {
+      const hasVoice = [...(remoteAudioByPeer.get(id) || [])].some(trackId=>{
+        const routing = remoteAudioRouting.get(trackId);
+        return routing?.stream === remoteAudioStream &&
+          routing.track.readyState === "live" && !routing.track.muted;
+      });
+      if (!hasVoice) states.push("Mic muted");
+      const camera = cameraFeeds.get(id);
+      if (!camera || camera.track.readyState !== "live" || !camera.track.enabled) {
+        states.push("Camera off");
+      }
+    }
+    for (const state of states) {
+      const badge = document.createElement("span");
+      badge.className = `participant-badge ${state === "Host" ? "host-badge" : ""}`;
+      badge.textContent = state;
+      badges.append(badge);
+    }
+    tile.classList.toggle("is-host", id === hostId);
+    tile.classList.toggle("is-presenter", id === presenterId);
+    tile.classList.toggle("is-you", id === participantId);
+    tile.setAttribute("aria-label", `${label}${states.length ? `, ${states.join(", ")}` : ""}`);
+    const kickButton = tile.querySelector(".participant-kick");
+    kickButton.hidden = !isHost || id === participantId;
+  }
 }
 
 function updatePresenterStatus() {
   const hasPresenter = Boolean(presenterId);
   setMovieControlsVisible(hasPresenter || controlsVisible);
+  stageLoader.hidden = !hasPresenter || isPresenter || roomVideo.srcObject != null;
   if (!hasPresenter) {
     stageEmpty.hidden = false;
-    stageStatus.textContent = "Choose a presentation";
-    stageDetail.textContent = "Share a movie from your device or share a screen.";
+    stageStatus.textContent = pendingPresenterDeparture
+      ? `${pendingPresenterDeparture} stopped presenting`
+      : "Choose a presentation";
+    stageDetail.textContent = pendingPresenterDeparture
+      ? "Share a movie from your device or share a screen to continue."
+      : "Share a movie from your device or share a screen.";
+    presenterLabel.hidden = true;
   } else if (presentationMode === "screen" && isPresenter) {
     stageStatus.textContent = "Your screen is being shared";
     stageDetail.textContent = "Your selected screen and available system audio are shared live.";
@@ -504,6 +703,12 @@ function updatePresenterStatus() {
       ? "The presenter is sharing a screen or browser tab."
       : "The presenter controls playback for everyone.";
   }
+  if (hasPresenter) {
+    const presenterName = participantNames.get(presenterId) || (isPresenter ? name : "Presenter");
+    presenterLabel.textContent = isPresenter ? "You are presenting" : `${presenterName} is presenting`;
+    presenterLabel.hidden = false;
+  }
+  updateParticipantTiles();
 }
 
 function showLocalMovie() {
@@ -528,9 +733,12 @@ async function startMicrophone() {
     micButton.classList.add("active");
     micButton.setAttribute("aria-label", "Mute microphone");
     micButton.title = "Mute microphone";
+    micButton.setAttribute("aria-pressed", "true");
+    updateParticipantTiles();
   } catch (error) {
     showToast(`Microphone unavailable: ${error.message}`);
     micButton.classList.remove("active");
+    micButton.setAttribute("aria-pressed", "false");
   }
 }
 
@@ -542,12 +750,14 @@ async function toggleCamera() {
       cameraButton.classList.toggle("active", track.enabled);
       cameraButton.setAttribute("aria-label", track.enabled ? "Turn camera off" : "Turn camera on");
       cameraButton.title = track.enabled ? "Turn camera off" : "Turn camera on";
+      cameraButton.setAttribute("aria-pressed", String(track.enabled));
       if (track.enabled) {
         addTile(participantId, name);
         upsertCameraFeed(participantId, name, cameraStream, track);
       } else {
         updateCameraPicker();
       }
+      updateParticipantTiles();
     }
     return;
   }
@@ -562,6 +772,8 @@ async function toggleCamera() {
     cameraButton.classList.add("active");
     cameraButton.setAttribute("aria-label", "Turn camera off");
     cameraButton.title = "Turn camera off";
+    cameraButton.setAttribute("aria-pressed", "true");
+    updateParticipantTiles();
   } catch (error) {
     showToast(`Camera unavailable: ${error.message}`);
   }
@@ -573,6 +785,12 @@ async function handleJoined(data) {
   hostId = data.host_id;
   presenterId = data.presenter_id;
   isPresenter = participantId === presenterId;
+  pendingPresenterDeparture = "";
+  reconnectAttempts = 0;
+  reconnectDelay = 1000;
+  setConnectionStatus("Connected", "connected");
+  connectionHome.hidden = true;
+  rejoinButton.hidden = true;
   if ((movieStream || screenStream) && !presenterId) {
     presenterId = participantId;
     isPresenter = true;
@@ -589,6 +807,13 @@ async function handleJoined(data) {
   hostFileLabel.hidden = false;
   mesh?.closeAll();
   mesh = new WebRtcMesh({iceConfig, participantId, send});
+  for (const id of [...cameraFeeds.keys()]) removeCameraFeed(id);
+  participantTiles.replaceChildren();
+  for (const track of [...remoteAudioStream.getTracks(), ...remoteMovieAudioStream.getTracks()]) {
+    removeRemoteTrack(track.id);
+  }
+  remoteAudioRouting.clear();
+  remoteAudioByPeer.clear();
   participantNames.clear();
   for (const participant of data.participants) {
     participantNames.set(participant.id, participant.name);
@@ -596,7 +821,14 @@ async function handleJoined(data) {
     if (participant.id !== participantId) mesh.getPeer(participant.id);
   }
   if (micStream) mesh.addLocalTracks(micStream, "microphone");
-  if (cameraStream) mesh.addLocalTracks(cameraStream, "camera");
+  if (cameraStream) {
+    mesh.addLocalTracks(cameraStream, "camera");
+    const cameraTrack = cameraStream.getVideoTracks()[0];
+    if (cameraTrack?.enabled) {
+      addTile(participantId, name);
+      upsertCameraFeed(participantId, name, cameraStream, cameraTrack);
+    }
+  }
   if (movieStream && isPresenter) {
     presentationMode = "movie";
     controls.classList.remove("screen-sharing");
@@ -608,6 +840,8 @@ async function handleJoined(data) {
     showLocalScreen();
     updateScreenShareButton();
   }
+  chatMessages.replaceChildren(chatEmpty);
+  chatEmpty.hidden = Boolean((data.chat || []).length);
   for (const message of data.chat || []) appendChat(message);
   document.querySelector("#chat-input").disabled = false;
   playbackState = data.playback || playbackState;
@@ -622,10 +856,13 @@ async function handleJoined(data) {
 
 async function handlePresenterChanged(payload) {
   const oldPresenter = payload.previous_id;
+  const oldPresenterName = participantNames.get(oldPresenter) || pendingPresenterDeparture;
   const wasPresenter = isPresenter && participantId !== payload.presenter_id;
   presenterId = payload.presenter_id;
   isHost = participantId === hostId;
   isPresenter = participantId === presenterId;
+  if (presenterId) pendingPresenterDeparture = "";
+  else if (oldPresenterName) pendingPresenterDeparture = oldPresenterName;
   playbackState = payload.playback || {position:0,duration:0,state:"pause",seq:0};
   lastAppliedControlSeq = playbackState.seq || 0;
 
@@ -655,7 +892,9 @@ async function handlePresenterChanged(payload) {
 
   if (!isPresenter) {
     stageEmpty.hidden = false;
-    stageStatus.textContent = presenterId ? "Connecting to the movie" : "Choose a movie to share";
+    stageStatus.textContent = presenterId
+      ? "Connecting to the presenter"
+      : pendingPresenterDeparture ? `${pendingPresenterDeparture} stopped presenting` : "Choose a movie to share";
     stageDetail.textContent = presenterId
       ? "The presenter controls playback for everyone."
       : "Anyone can present a movie from their device. The file is never uploaded.";
@@ -680,20 +919,38 @@ async function handleMessage(payload) {
     case "participant_joined": {
       const participant = payload.participant;
       participantNames.set(participant.id, participant.name);
-      addTile(participant.id, participant.name);
       if (participant.host) hostId = participant.id;
+      addTile(participant.id, participant.name);
       if (participant.id !== participantId) mesh?.getPeer(participant.id);
       showToast(`${participant.name} joined`);
       break;
     }
-    case "participant_left":
-      document.querySelector(`[data-participant="${CSS.escape(payload.participant_id)}"]`)?.remove();
-      removeCameraFeed(payload.participant_id);
-      mesh?.close(payload.participant_id);
-      removeRemoteAudio(payload.participant_id);
-      participantNames.delete(payload.participant_id);
+    case "participant_left": {
+      const departedId = payload.participant_id;
+      const departedName = participantNames.get(departedId) || "A participant";
+      if (departedId === presenterId) {
+        pendingPresenterDeparture = departedName;
+        roomVideo.srcObject = null;
+        presentationMode = null;
+        controls.classList.remove("screen-sharing");
+        remoteMovieAudioByPresenter(departedId);
+        stageEmpty.hidden = false;
+        stageStatus.textContent = `${departedName} stopped presenting`;
+        stageDetail.textContent = "Share a movie from your device or share a screen to continue.";
+      }
+      appendSystemMessage(`${departedName} left`);
+      document.querySelector(`[data-participant="${CSS.escape(departedId)}"]`)?.remove();
+      removeCameraFeed(departedId);
+      mesh?.close(departedId);
+      removeRemoteAudio(departedId);
+      participantNames.delete(departedId);
+      updateParticipantTiles();
       break;
+    }
     case "host_disconnected":
+      hostId = null;
+      isHost = false;
+      updateParticipantTiles();
       showToast("The room creator disconnected. The room remains open.");
       break;
     case "chat":
@@ -730,21 +987,30 @@ async function handleMessage(payload) {
       renderPlayback(payload);
       break;
     case "kicked":
-      manuallyClosed = true;
-      showToast("The room creator removed you from the room");
-      socket.close();
+      await leaveRoom("kicked");
       break;
     case "error":
       if (payload.code === "origin_denied") {
-        manuallyClosed = true;
-        showToast("Connection blocked. Open the room from this app's own domain.");
+        showRoomEnded("Connection blocked. Open the room from this app's own domain.");
+        socket.close();
+        break;
+      }
+      if (payload.code === "join_failed") {
+        if ((payload.message || "").toLowerCase().includes("room is full")) {
+          sessionStorage.setItem(
+            "watch-home-notice",
+            "This room is full (maximum 4 participants). Join a different room.",
+          );
+          manuallyClosed = true;
+          socket.close();
+          location.replace("/");
+          break;
+        }
+        showRoomEnded(payload.message || "This room has ended or could not be joined.");
         socket.close();
         break;
       }
       showToast(payload.message || payload.code);
-      if (payload.code === "join_failed") {
-        document.querySelector("#chat-input").disabled = true;
-      }
       break;
   }
 }
@@ -757,7 +1023,11 @@ function appendChat(message) {
   const text = document.createElement("p");
   text.textContent = message.text;
   item.append(sender, text);
+  chatEmpty.hidden = true;
   chatMessages.append(item);
+  while (chatMessages.querySelectorAll(".chat-message, .chat-system-message").length > 200) {
+    chatMessages.querySelector(".chat-message, .chat-system-message")?.remove();
+  }
   chatMessages.scrollTop = chatMessages.scrollHeight;
   if (chatPanel.hidden) {
     showChatNotification(message);
@@ -883,6 +1153,85 @@ async function broadcastMovie(file) {
   }
 }
 
+async function leaveRoom(reason="leave") {
+  if (leaving) return;
+  leaving = true;
+  manuallyClosed = true;
+  for (const button of leaveButtons) {
+    button.disabled = true;
+    button.textContent = "Leaving...";
+  }
+  clearInterval(heartbeatTimer);
+  clearTimeout(controlsTimer);
+  clearTimeout(chatCloseTimer);
+  clearTimeout(chatNotificationTimer);
+  clearTimeout(showToast.timer);
+  clearTimeout(reconnectTimer);
+
+  if (isPresenter && (movieStream || screenStream || presentationMode)) {
+    try {
+      await Promise.all([
+        mesh?.removeLocalTracks("movie"),
+        mesh?.removeLocalTracks("screen"),
+      ]);
+    } catch (error) {
+      console.error("Could not detach presentation tracks before leaving", error);
+    }
+    send({type:"presentation_ended"});
+  }
+  screenStream?.getTracks().forEach(track=>track.stop());
+  movieStream?.getTracks().forEach(track=>track.stop());
+  micStream?.getTracks().forEach(track=>track.stop());
+  cameraStream?.getTracks().forEach(track=>track.stop());
+  screenStream = null;
+  movieStream = null;
+  micStream = null;
+  cameraStream = null;
+  presentationMode = null;
+  movie.cleanup();
+
+  for (const feed of cameraFeeds.values()) {
+    feed.video.srcObject = null;
+    feed.overlay.remove();
+  }
+  cameraFeeds.clear();
+  hiddenCameraFeeds.clear();
+  for (const trackId of [...remoteAudioRouting.keys()]) removeRemoteTrack(trackId);
+  remoteAudioRouting.clear();
+  remoteAudioByPeer.clear();
+  for (const track of [...remoteAudioStream.getTracks(), ...remoteMovieAudioStream.getTracks()]) {
+    remoteAudioStream.removeTrack(track);
+    remoteMovieAudioStream.removeTrack(track);
+  }
+  roomVideo.srcObject = null;
+  movieSource.srcObject = null;
+  remoteAudio.srcObject = null;
+  remoteMovieAudio.srcObject = null;
+  cameraOverlays.replaceChildren();
+  participantTiles.replaceChildren();
+  chatMessages.replaceChildren();
+  participantNames.clear();
+  updateParticipantTiles();
+  mesh?.closeAll();
+
+  for (const {target, type, listener, options} of globalListeners) {
+    target.removeEventListener(type, listener, options);
+  }
+  globalListeners.length = 0;
+  if (reason !== "kicked") send({type:"leave"});
+  socket?.close();
+  sessionStorage.removeItem("watch-password");
+  sessionStorage.removeItem(`room-host-${roomId}`);
+  sessionStorage.removeItem(`room-invite-${roomId}`);
+  sessionStorage.setItem(
+    "watch-home-notice",
+    reason === "kicked"
+      ? `The room creator removed you from room ${roomId}.`
+      : `You left room ${roomId}.`,
+  );
+  location.replace("/");
+}
+
 document.querySelector("#host-file").addEventListener("change", event=>{
   const file = event.target.files?.[0];
   if (file) broadcastMovie(file);
@@ -890,6 +1239,19 @@ document.querySelector("#host-file").addEventListener("change", event=>{
 screenShareButton.addEventListener("click", ()=>{
   if (screenStream) stopScreenShare();
   else startScreenShare();
+});
+document.querySelector('[data-action="movie"]').addEventListener("click", ()=>{
+  document.querySelector("#host-file").click();
+});
+document.querySelector('[data-action="screen"]').addEventListener("click", ()=>screenShareButton.click());
+leaveButtons.forEach(button=>button.addEventListener("click", ()=>leaveRoom("leave")));
+rejoinButton.addEventListener("click", ()=>{
+  reconnectAttempts = 0;
+  reconnectDelay = 1000;
+  manuallyClosed = false;
+  rejoinButton.hidden = true;
+  connectionHome.hidden = true;
+  connect();
 });
 
 document.querySelector("#play-button").addEventListener("click", ()=>{
@@ -949,6 +1311,8 @@ micButton.addEventListener("click", async ()=>{
   micButton.classList.toggle("active", enabled);
   micButton.setAttribute("aria-label", enabled ? "Mute microphone" : "Unmute microphone");
   micButton.title = enabled ? "Mute microphone" : "Unmute microphone";
+  micButton.setAttribute("aria-pressed", String(enabled));
+  updateParticipantTiles();
 });
 cameraButton.addEventListener("click", toggleCamera);
 cameraSelect.addEventListener("change", ()=>{
@@ -956,19 +1320,28 @@ cameraSelect.addEventListener("change", ()=>{
   selectCameraFeed(cameraSelect.value);
 });
 document.querySelector("#chat-button").addEventListener("click", openChat);
+document.querySelector("#header-chat-button").addEventListener("click", openChat);
 document.querySelector("#chat-close").addEventListener("click", closeChat);
 document.querySelector("#chat-form").addEventListener("submit", event=>{
   event.preventDefault();
   const input = document.querySelector("#chat-input");
   const text = input.value.trim();
+  if (text && socket?.readyState !== WebSocket.OPEN) {
+    showToast("Chat is unavailable while reconnecting");
+    return;
+  }
   if (text) send({type:"chat", text});
   input.value = "";
   resetChatInactivityTimer();
 });
 chatPanel.addEventListener("pointerdown", resetChatInactivityTimer);
 chatPanel.addEventListener("pointermove", resetChatInactivityTimer);
-chatPanel.addEventListener("keydown", resetChatInactivityTimer);
+chatPanel.addEventListener("keydown", event=>{
+  resetChatInactivityTimer();
+  trapChatFocus(event);
+});
 chatPanel.addEventListener("input", resetChatInactivityTimer);
+document.querySelector("#chat-input").disabled = true;
 chatNotification.addEventListener("click", openChat);
 chatNotification.addEventListener("pointermove", resetChatNotificationTimer);
 controls.addEventListener("pointermove", ()=>setMovieControlsVisible(true));
@@ -987,24 +1360,29 @@ document.querySelector("#audio-button").addEventListener("click", async ()=>{
     audioButton.classList.add("active");
     audioButton.setAttribute("aria-label", "Audio enabled");
     audioButton.title = "Audio enabled";
+    audioButton.setAttribute("aria-pressed", "true");
     showToast("Call and movie audio enabled");
   } catch (error) {
     showToast(`Audio could not be enabled: ${error.message}`);
   }
 });
-document.querySelector("#invite-button").addEventListener("click", async ()=>{
+async function copyInviteLink() {
   try {
     await navigator.clipboard.writeText(location.href);
     showToast("Invitation link copied");
   } catch {
     showToast("Copy this room link: " + location.href);
   }
-});
+}
+document.querySelector("#invite-button").addEventListener("click", copyInviteLink);
+document.querySelector("#sidebar-invite-button").addEventListener("click", copyInviteLink);
 document.querySelector("#participants-button").addEventListener("click", ()=>{
-  shell.classList.toggle("hide-participants");
+  const hidden = shell.classList.toggle("hide-participants");
+  document.querySelector("#participants-button").setAttribute("aria-pressed", String(hidden));
 });
 document.querySelector("#fit-button").addEventListener("click", ()=>{
-  document.querySelector("#stage").classList.toggle("fit-cover");
+  const cover = document.querySelector("#stage").classList.toggle("fit-cover");
+  document.querySelector("#fit-button").setAttribute("aria-pressed", String(cover));
 });
 document.querySelector("#fullscreen-button").addEventListener("click", async ()=>{
   try {
@@ -1014,13 +1392,14 @@ document.querySelector("#fullscreen-button").addEventListener("click", async ()=
     showToast(`Fullscreen is unavailable: ${error.message}`);
   }
 });
-document.addEventListener("fullscreenchange", ()=>{
+addGlobalListener(document, "fullscreenchange", ()=>{
   const fullscreen = document.fullscreenElement === stage;
   document.querySelector("#fullscreen-button").setAttribute(
     "aria-label",
     fullscreen ? "Exit fullscreen" : "Enter fullscreen",
   );
   document.querySelector("#fullscreen-button").title = fullscreen ? "Exit fullscreen" : "Enter fullscreen";
+  document.querySelector("#fullscreen-button").setAttribute("aria-pressed", String(fullscreen));
   document.querySelector("#fullscreen-button .maximize-icon").toggleAttribute("hidden", fullscreen);
   document.querySelector("#fullscreen-button .minimize-icon").toggleAttribute("hidden", !fullscreen);
 });
@@ -1051,57 +1430,106 @@ chatDragHandle.addEventListener("pointerdown", event=>{
   chatDragHandle.addEventListener("pointercancel", finish);
 });
 
-window.addEventListener("remote-track", event=>{
-  const {peerId, track, role} = event.detail;
-  if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
-  if (track.kind !== "video") return;
-  const label = participantNames.get(peerId) || `Participant ${peerId.slice(0,5)}`;
-  if (peerId === presenterId && (role === "movie" || role === "screen")) {
-    roomVideo.srcObject = new MediaStream([track]);
-    roomVideo.muted = true;
-    stageEmpty.hidden = true;
-    presentationMode = role;
-    controls.classList.toggle("screen-sharing", role === "screen");
-    roomVideo.play().catch(()=>showToast("Tap the audio button to start playback"));
-    return;
-  }
-  if (role === "camera") {
-    const tileStream = new MediaStream([track]);
-    addTile(peerId, label);
-    upsertCameraFeed(peerId, label, tileStream, track);
-  }
-});
+function handlePageShow(event) {
+  if (!event.persisted) return;
+  leaving = false;
+  manuallyClosed = false;
+  reconnectAttempts = 0;
+  reconnectDelay = 1000;
+  setupGlobalListeners();
+  connect();
+}
 
-window.addEventListener("peer-state", event=>{
-  if (event.detail.state === "failed") {
-    showToast("Direct connection failed. Check TURN relay settings and try again.");
-  }
-});
-window.addEventListener("webrtc-error", event=>{
-  console.error(
-    "WebRTC operation failed",
-    event.detail.kind || "negotiation",
-    event.detail.quality || "",
-    event.detail.error,
-  );
-  showToast(`Call or movie connection failed: ${event.detail.error.message}`);
-});
+function setupGlobalListeners() {
+  addGlobalListener(window, "remote-track", event=>{
+    const {peerId, track, role} = event.detail;
+    if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
+    if (track.kind !== "video") return;
+    const label = participantNames.get(peerId) || `Participant ${peerId.slice(0,5)}`;
+    if (peerId === presenterId && (role === "movie" || role === "screen")) {
+      roomVideo.srcObject = new MediaStream([track]);
+      roomVideo.muted = true;
+      stageEmpty.hidden = true;
+      presentationMode = role;
+      controls.classList.toggle("screen-sharing", role === "screen");
+      updatePresenterStatus();
+      roomVideo.play().catch(()=>showToast("Tap the audio button to start playback"));
+      return;
+    }
+    if (role === "camera") {
+      const tileStream = new MediaStream([track]);
+      addTile(peerId, label);
+      upsertCameraFeed(peerId, label, tileStream, track);
+    }
+  });
 
-document.addEventListener("visibilitychange", ()=>{
-  if (!document.hidden) send({type:"heartbeat", timestamp:Date.now()});
-});
-window.addEventListener("pagehide", ()=>{
-  manuallyClosed = true;
-  clearInterval(heartbeatTimer);
-  clearTimeout(controlsTimer);
-  clearTimeout(chatCloseTimer);
-  clearTimeout(chatNotificationTimer);
-  mesh?.closeAll();
-  micStream?.getTracks().forEach(track=>track.stop());
-  cameraStream?.getTracks().forEach(track=>track.stop());
-  screenStream?.getTracks().forEach(track=>track.stop());
-  movie.cleanup();
-  socket?.close();
-});
+  addGlobalListener(window, "peer-state", event=>{
+    const {peerId, state} = event.detail;
+    const tile = document.querySelector(`[data-participant="${CSS.escape(peerId)}"]`);
+    if (!tile) return;
+    if (state === "failed" || state === "disconnected") {
+      tile.classList.add("peer-disconnected");
+    } else if (state === "connected") {
+      tile.classList.remove("peer-disconnected");
+    }
+    let retry = tile.querySelector(".peer-retry");
+    if (state === "failed" || state === "disconnected") {
+      if (!retry) {
+        retry = document.createElement("button");
+        retry.className = "peer-retry";
+        retry.type = "button";
+        retry.textContent = "Retry";
+        retry.setAttribute("aria-label", `Retry connection to ${participantNames.get(peerId) || "participant"}`);
+        retry.title = "Retry connection";
+        retry.addEventListener("click", ()=>{
+          retry.disabled = true;
+          retry.textContent = "Retrying...";
+          mesh?.close(peerId);
+          mesh?.getPeer(peerId);
+        });
+        tile.append(retry);
+      }
+      retry.disabled = false;
+      retry.textContent = "Retry";
+      if (state === "failed") {
+        showToast("Direct connection failed. Check TURN relay settings or retry the participant.");
+      }
+    } else if (state === "connected") {
+      retry?.remove();
+      tile.classList.remove("peer-disconnected");
+    }
+  });
 
+  addGlobalListener(window, "webrtc-error", event=>{
+    console.error(
+      "WebRTC operation failed",
+      event.detail.kind || "negotiation",
+      event.detail.quality || "",
+      event.detail.error,
+    );
+    showToast(`Call or movie connection failed: ${event.detail.error.message}`);
+  });
+
+  addGlobalListener(document, "visibilitychange", ()=>{
+    if (document.hidden) return;
+    if (socket?.readyState === WebSocket.OPEN) {
+      send({type:"heartbeat", timestamp:Date.now()});
+    } else {
+      document.querySelector("#chat-input").disabled = true;
+      if (socket?.readyState !== WebSocket.CONNECTING) scheduleReconnect(0);
+    }
+  });
+  addGlobalListener(document, "keydown", event=>{
+    if (event.key === "Escape" && !chatPanel.hidden) {
+      event.preventDefault();
+      closeChat();
+    }
+  });
+  addGlobalListener(window, "pagehide", ()=>{
+    window.addEventListener("pageshow", handlePageShow, {once:true});
+    void leaveRoom("pagehide");
+  });
+}
+
+setupGlobalListeners();
 connect();
