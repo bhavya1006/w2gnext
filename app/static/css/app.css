@@ -281,6 +281,16 @@ input:focus,select:focus { border-color:var(--text-muted); }
 }
 .camera-resize-handle svg { width:18px; height:18px; }
 
+/* Join failure */
+.room-error {
+  position:fixed; z-index:60; inset:0; display:grid; align-content:center; justify-items:center;
+  gap:var(--space-3); padding:var(--space-6); text-align:center;
+  background:rgba(10,11,14,.94); -webkit-backdrop-filter:var(--blur); backdrop-filter:var(--blur);
+}
+.room-error strong { font-size:1.15rem; }
+.room-error p { margin:0; color:var(--text-muted); max-width:40ch; line-height:1.5; }
+.room-error a { display:inline-flex; align-items:center; min-height:44px; text-decoration:none; }
+
 /* Misc */
 .compatibility {
   position:fixed; z-index:40; left:var(--space-3); right:var(--space-3);

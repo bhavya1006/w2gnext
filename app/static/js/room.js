@@ -147,6 +147,15 @@ function appendSystemMessage(text) {
   if (chatEmpty) chatEmpty.hidden = true;
 }
 
+function showRoomError(title, detail) {
+  const panel = document.querySelector("#room-error");
+  if (!panel) return;
+  document.querySelector("#room-error-title").textContent = title;
+  document.querySelector("#room-error-detail").textContent = detail;
+  panel.hidden = false;
+  panel.querySelector("#room-error-home")?.focus();
+}
+
 function setMovieControlsVisible(visible) {
   clearTimeout(controlsTimer);
   controlsVisible = Boolean(visible);
@@ -854,14 +863,17 @@ async function handleMessage(payload) {
     case "error":
       if (payload.code === "origin_denied") {
         manuallyClosed = true;
-        showToast("Connection blocked. Open the room from this app's own domain.");
         socket.close();
+        showRoomError("Connection blocked", "Open this room from the app's own domain.");
         break;
       }
       showToast(payload.message || payload.code);
       if (payload.code === "join_failed") {
+        manuallyClosed = true;
+        socket.close();
         setConnectionState("ended");
         document.querySelector("#chat-input").disabled = true;
+        showRoomError("Cannot join this room", payload.message || "The room code, password or invite link is not valid.");
       }
       break;
   }
