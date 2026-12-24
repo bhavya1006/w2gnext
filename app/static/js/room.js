@@ -38,6 +38,11 @@ const chatBadge = document.querySelector("#chat-badge");
 const chatEmpty = document.querySelector("#chat-empty");
 const stageShareMovie = document.querySelector("#stage-share-movie");
 const stageShareScreen = document.querySelector("#stage-share-screen");
+const stageFloats = document.querySelector("#stage-floats");
+const reactionBar = document.querySelector("#reaction-bar");
+const nowTitle = document.querySelector("#now-title");
+const nowMeta = document.querySelector("#now-meta");
+const nowInvite = document.querySelector("#now-invite");
 
 const REQUIRED_ELEMENT_IDS = [
   "movie-source","movie-video","stage","stage-empty","stage-status","stage-detail",
@@ -160,8 +165,8 @@ function setMovieControlsVisible(visible) {
   clearTimeout(controlsTimer);
   controlsVisible = Boolean(visible);
   controls.hidden = !controlsVisible;
-  if (controlsVisible) {
-    controlsTimer = setTimeout(()=>setMovieControlsVisible(false), 4500);
+  if (controlsVisible && !roomVideo.paused && roomVideo.srcObject) {
+    controlsTimer = setTimeout(()=>setMovieControlsVisible(false), 3000);
   }
 }
 
@@ -452,9 +457,8 @@ function closeChat() {
 
 function resetChatInactivityTimer() {
   clearTimeout(chatCloseTimer);
-  if (!chatPanel.hidden) {
-    chatCloseTimer = setTimeout(closeChat, 45000);
-  }
+  // The chat is part of the room layout, not a transient overlay: it stays open
+  // until the user closes it with the panel's close button or the dock toggle.
 }
 
 function showChatNotification(message) {
@@ -599,15 +603,8 @@ function markPresenterTile() {
   for (const tile of participantTiles.querySelectorAll(".participant")) {
     const presenting = Boolean(presenterId) && tile.dataset.participant === presenterId;
     tile.classList.toggle("is-presenting", presenting);
-    let badge = tile.querySelector(".participant-badge");
-    if (presenting && !badge) {
-      badge = document.createElement("span");
-      badge.className = "participant-badge";
-      badge.textContent = "Live";
-      tile.append(badge);
-    } else if (!presenting && badge) {
-      badge.remove();
-    }
+    const badge = tile.querySelector(".participant-badge");
+    if (badge) badge.title = presenting ? "Presenting" : "";
   }
 }
 
@@ -698,6 +695,7 @@ async function handleJoined(data) {
   unreadChat = 0;
   updateUnreadBadge();
   if (chatEmpty) chatEmpty.hidden = (data.chat || []).length > 0;
+  if (chatPanel.hidden) openChat();
   hostFileLabel.hidden = false;
   mesh?.closeAll();
   mesh = new WebRtcMesh({iceConfig, participantId, send});
@@ -784,6 +782,41 @@ function remoteMovieAudioByPresenter(peerId) {
   }
 }
 
+function spawnReactionFloat(reaction) {
+  if (!stageFloats || !reaction) return;
+  const item = document.createElement("div");
+  item.className = "reaction-float";
+  const emoji = document.createElement("span");
+  emoji.textContent = reaction.emoji || "\u2764\ufe0f";
+  const who = document.createElement("span");
+  who.className = "who";
+  who.textContent = reaction.name || "Guest";
+  item.append(emoji, who);
+  item.style.left = `${8 + Math.random() * 62}%`;
+  stageFloats.append(item);
+  item.addEventListener("animationend", ()=>item.remove(), {once:true});
+  setTimeout(()=>item.remove(), 4200);
+}
+
+function sendReaction(emoji) {
+  if (!emoji) return;
+  send({type: "reaction", emoji});
+  spawnReactionFloat({emoji, name: participantNames.get(participantId) || name});
+}
+
+function updateNowBar() {
+  if (!nowTitle || !nowMeta) return;
+  if (!roomVideo.srcObject) {
+    nowTitle.textContent = "Nothing shared yet";
+    nowMeta.textContent = "Anyone can share a movie or their screen";
+    return;
+  }
+  const label = presenterId ? (participantNames.get(presenterId) || "Someone") : "Someone";
+  const duration = Number.isFinite(roomVideo.duration) ? formatTime(roomVideo.duration) : "";
+  nowTitle.textContent = isPresenter ? "Your movie" : `${label}'s movie`;
+  nowMeta.textContent = duration ? `${duration} shared from ${isPresenter ? "this device" : label}` : `Shared by ${label}`;
+}
+
 async function handleMessage(payload) {
   switch (payload.type) {
     case "joined":
@@ -825,6 +858,9 @@ async function handleMessage(payload) {
       break;
     case "chat":
       appendChat(payload.message);
+      break;
+    case "reaction":
+      spawnReactionFloat(payload.reaction);
       break;
     case "offer":
     case "answer":
@@ -885,7 +921,7 @@ function appendChat(message) {
     return;
   }
   const item = document.createElement("div");
-  item.className = "chat-message";
+  item.className = message.sender && message.sender === participantId ? "chat-message self" : "chat-message";
   const sender = document.createElement("strong");
   sender.textContent = message.name || "Guest";
   const text = document.createElement("p");
@@ -1109,11 +1145,30 @@ chatPanel.addEventListener("keydown", resetChatInactivityTimer);
 chatPanel.addEventListener("input", resetChatInactivityTimer);
 chatNotification.addEventListener("click", openChat);
 chatNotification.addEventListener("pointermove", resetChatNotificationTimer);
-controls.addEventListener("pointermove", ()=>setMovieControlsVisible(true));
+controls.addEventListener("pointermove", ()=>{
+  if (roomVideo.srcObject) setMovieControlsVisible(true);
+});
+reactionBar?.addEventListener("click", event=>{
+  const button = event.target.closest("[data-reaction]");
+  if (button) sendReaction(button.dataset.reaction);
+});
+nowInvite?.addEventListener("click", async ()=>{
+  try {
+    await navigator.clipboard.writeText(location.href);
+    showToast("Invitation link copied");
+  } catch {
+    showToast("Copy this room link: " + location.href);
+  }
+});
+roomVideo.addEventListener("loadedmetadata", updateNowBar);
+roomVideo.addEventListener("play", ()=>{ setMovieControlsVisible(true); });
+roomVideo.addEventListener("pause", ()=>{ setMovieControlsVisible(true); });
+roomVideo.addEventListener("emptied", updateNowBar);
 stage.addEventListener("click", event=>{
   if (event.target.closest(".movie-controls, .chat-panel, .camera-overlays, .chat-notification, .call-dock")) {
     return;
   }
+  if (!roomVideo.srcObject) return;
   setMovieControlsVisible(!controlsVisible);
 });
 document.querySelector("#audio-button").addEventListener("click", async ()=>{

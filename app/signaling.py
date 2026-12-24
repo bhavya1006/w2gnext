@@ -9,6 +9,9 @@ from .routes import room_store
 from .security import RateLimiter
 
 
+ALLOWED_REACTIONS = {"\u2764\ufe0f", "\u2764", "\U0001f602", "\U0001f525"}
+
+
 class SignalError(ValueError):
     pass
 
@@ -138,6 +141,20 @@ def register_signaling(app, sock):
                         message = room_store.add_chat(room_id, participant_id, text.strip())
                         if message:
                             broadcast(room_id, {"type": "chat", "message": message})
+
+                    elif message_type == "reaction":
+                        emoji = payload.get("emoji")
+                        if not isinstance(emoji, str) or emoji not in ALLOWED_REACTIONS:
+                            raise SignalError("Unsupported reaction")
+                        sender = room_store.participant(room_id, participant_id) or {}
+                        broadcast(room_id, {
+                            "type": "reaction",
+                            "reaction": {
+                                "participant_id": participant_id,
+                                "name": sender.get("name") or "Guest",
+                                "emoji": emoji,
+                            },
+                        })
 
                     elif message_type == "heartbeat":
                         room_store.touch_heartbeat(room_id, participant_id)

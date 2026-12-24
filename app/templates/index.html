@@ -1,37 +1,53 @@
 {% extends "base.html" %}
 {% block content %}
 <main class="home-shell">
-  <section class="brand-card">
-    <div class="brand-mark" aria-hidden="true">▶</div>
-    <p class="eyebrow">PRIVATE WATCH PARTY</p>
-    <h1>Watch together.<br><span>Stay close.</span></h1>
-    <p class="lede">Join with a room code and name. Movies stay on the presenter's device; voice, video, and chat travel only with WebRTC.</p>
-  </section>
-  <p id="home-notice" class="home-notice" role="status" hidden></p>
-  <section class="create-card" aria-labelledby="profile-title">
-    <h2 id="profile-title">Your name</h2>
-    <label for="display-name">Your name</label>
-    <input id="display-name" maxlength="24" autocomplete="nickname" value="Host" required>
-  </section>
-  <section class="home-actions">
-    <section class="create-card" aria-labelledby="create-title">
-      <h2 id="create-title">Start a room</h2>
-      <label for="room-password">Room password <span>(optional)</span></label>
-      <input id="room-password" type="password" maxlength="128" autocomplete="off">
-      <button id="create-room" class="primary" type="button">Create a room</button>
+  <div class="home-top">
+    <span class="mark" aria-hidden="true">&#9654;</span>
+    <span class="wordmark">w2gnext</span>
+  </div>
+
+  <div class="home-mid">
+    <section class="brand-card">
+      <div class="brand-mark" aria-hidden="true">&#9654;</div>
+      <p class="eyebrow">Watch party</p>
+      <h1>Watch together.<br><span>Frame for frame.</span></h1>
+      <p class="lede">Share a movie from your own device. Everyone sees the same second, and the chat and reactions sit next to the film.</p>
     </section>
-    <form id="join-room-form" class="create-card" aria-labelledby="join-title">
-      <h2 id="join-title">Join a room</h2>
-      <label for="join-room-code">Room code</label>
-      <input id="join-room-code" minlength="4" maxlength="4" autocomplete="off"
-        autocapitalize="characters" placeholder="ABCD" pattern="[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}" required>
-      <label for="join-room-password">Room password <span>(if required)</span></label>
-      <input id="join-room-password" type="password" maxlength="128" autocomplete="off">
-      <button id="join-room" class="primary" type="submit">Join with code</button>
-      <p id="join-error" class="form-error" role="alert" hidden></p>
-      <p id="create-error" class="form-error" role="alert" hidden></p>
-    </form>
-  </section>
+
+    <div class="home-actions">
+      <p id="home-notice" class="home-notice" role="status" hidden></p>
+
+      <section class="create-card" aria-labelledby="profile-title">
+        <h2 id="profile-title">Your name</h2>
+        <label for="display-name">What people will see</label>
+        <input id="display-name" maxlength="24" autocomplete="nickname" value="Host" required>
+      </section>
+
+      <section class="create-card" aria-labelledby="create-title">
+        <h2 id="create-title">Start a room</h2>
+        <label for="room-password">Room password <span>(optional)</span></label>
+        <input id="room-password" type="password" maxlength="128" autocomplete="off">
+        <button id="create-room" class="primary" type="button">Create a room</button>
+        <p id="create-error" class="form-error" role="alert" hidden></p>
+      </section>
+
+      <form id="join-room-form" class="create-card" aria-labelledby="join-title">
+        <h2 id="join-title">Join a room</h2>
+        <label for="join-room-code">Room code</label>
+        <input id="join-room-code" minlength="4" maxlength="4" autocomplete="off"
+          autocapitalize="characters" placeholder="ABCD" pattern="[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}" required>
+        <label for="join-room-password">Room password <span>(if required)</span></label>
+        <input id="join-room-password" type="password" maxlength="128" autocomplete="off">
+        <button id="join-room" class="primary" type="submit">Join with code</button>
+        <p id="join-error" class="form-error" role="alert" hidden></p>
+      </form>
+    </div>
+  </div>
+
+  <div class="home-foot">
+    <span class="dot" aria-hidden="true"></span>
+    <span>Nothing is uploaded. The file stays on the presenter&rsquo;s device.</span>
+  </div>
 </main>
 {% endblock %}
 {% block scripts %}
